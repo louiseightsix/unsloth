@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { Download01Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
+import { ExpertHeatmap } from "./expert-heatmap";
 import { ExpertHistogram } from "./expert-histogram";
 import { GlobalPruneCard } from "./expert-prune-summary";
 import {
@@ -98,12 +99,14 @@ export function MonitorExperts({
   const prunePreviewPct = useExpertsStore((s) => s.prunePreviewPct);
   const selectedLayerIdx = useExpertsStore((s) => s.selectedLayerIdx);
   const sortBySaliency = useExpertsStore((s) => s.sortBySaliency);
+  const scale = useExpertsStore((s) => s.scale);
 
   const setPhase = useExpertsStore((s) => s.setPhase);
   const setMetric = useExpertsStore((s) => s.setMetric);
   const setPrunePreviewPct = useExpertsStore((s) => s.setPrunePreviewPct);
   const setSelectedLayerIdx = useExpertsStore((s) => s.setSelectedLayerIdx);
   const setSortBySaliency = useExpertsStore((s) => s.setSortBySaliency);
+  const setScale = useExpertsStore((s) => s.setScale);
   const refresh = useExpertsStore((s) => s.refresh);
   const control = useExpertsStore((s) => s.control);
   const exportProfile = useExpertsStore((s) => s.exportProfile);
@@ -485,6 +488,23 @@ export function MonitorExperts({
           mostAffectedLayerIdx={globalPreview.worstLayerIdx}
           perLayerTrafficSharePct={globalPreview.perLayerTrafficSharePct}
           onSelectLayer={setSelectedLayerIdx}
+          onSortBySaliencyChange={setSortBySaliency}
+        />
+      )}
+
+      {snapshot.layers.length > 0 && (
+        <ExpertHeatmap
+          layers={snapshot.layers}
+          model={model}
+          phase={phase}
+          metric={effectiveMetric}
+          scale={scale}
+          sortBySaliency={sortBySaliency}
+          normsEnabled={normsEnabled}
+          maxValue={summary.maxValue}
+          selectedLayerIdx={selectedLayer?.layer_idx ?? null}
+          onSelectLayer={setSelectedLayerIdx}
+          onScaleChange={setScale}
           onSortBySaliencyChange={setSortBySaliency}
         />
       )}
