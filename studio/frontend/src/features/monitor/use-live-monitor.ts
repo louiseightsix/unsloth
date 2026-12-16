@@ -200,7 +200,7 @@ export function useLiveMonitorPolling(
   }, [intervalMs, paused]);
 }
 
-export type MonitorView = "overview" | "detailed";
+export type MonitorView = "overview" | "detailed" | "experts";
 const VIEW_KEY = "unsloth_monitor_view";
 
 function storedView(): MonitorView {
@@ -217,10 +217,13 @@ export function useMonitorView(): [MonitorView, (view: MonitorView) => void] {
   const [view, setView] = useState<MonitorView>(storedView);
   const choose = useCallback((next: MonitorView) => {
     setView(next);
-    try {
-      window.localStorage.setItem(VIEW_KEY, next);
-    } catch {
-      // Storage blocked: kept for this visit only.
+    // Persist only Overview/Detailed so future visits on dense models never open a dead view.
+    if (next === "overview" || next === "detailed") {
+      try {
+        window.localStorage.setItem(VIEW_KEY, next);
+      } catch {
+        // Storage blocked: kept for this visit only.
+      }
     }
   }, []);
   return [view, choose];
