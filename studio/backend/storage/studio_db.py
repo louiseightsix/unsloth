@@ -489,6 +489,28 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_api_usage_events_subject_created_at "
         "ON api_usage_events(subject, created_at)"
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS moe_expert_profiles (
+            id TEXT NOT NULL PRIMARY KEY,
+            name TEXT NOT NULL,
+            schema_version TEXT NOT NULL DEFAULT '1.0',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            norms_enabled INTEGER NOT NULL DEFAULT 0,
+            recording_started_at TEXT,
+            recording_duration_s REAL NOT NULL DEFAULT 0.0,
+            tokens_prefill INTEGER NOT NULL DEFAULT 0,
+            tokens_decode INTEGER NOT NULL DEFAULT 0,
+            model_json TEXT NOT NULL,
+            layers_json TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_moe_expert_profiles_updated_at "
+        "ON moe_expert_profiles(updated_at DESC)"
+    )
     # Windows: COLLATE NOCASE so C:\Models and c:\models dedup; elsewhere BINARY keeps them distinct.
     collation = "COLLATE NOCASE" if platform.system() == "Windows" else ""
     conn.execute(

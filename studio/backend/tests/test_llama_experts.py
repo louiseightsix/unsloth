@@ -382,3 +382,221 @@ def test_normalize_sorts_layers_by_layer_idx():
         public_model_id = "bartowski/OLMoE-1B-7B-0924-Instruct-GGUF:Q4_K_M",
     )
     assert [layer["layer_idx"] for layer in snap["layers"]] == [0, 15]
+
+
+def test_sqlite_profiles_lifecycle_cross_account_isolation_and_reload_preservation(
+    tmp_path, monkeypatch
+):
+    from core.inference import llama_expert_profiles
+    from storage import studio_db
+    from utils.account_context import AccountContext, OWNER, run_as
+    from utils.paths import storage_roots
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
+    studio_db.reset_schema_state_for_tests()
+    llama_experts.reset_session_cache()
+    llama_expert_profiles.reset_active_profile_bindings()
+
+    alice_root = tmp_path / "studio_home" / "accounts" / "alice-id"
+    bob_root = tmp_path / "studio_home" / "accounts" / "bob-id"
+    alice = AccountContext("alice-id", "user", alice_root, alice_root / "projects")
+    bob = AccountContext("bob-id", "user", bob_root, bob_root / "projects")
+    _ = storage_roots
+
+    backend = _fake_backend()
+    state = {"recording": False, "norms": False, "prefill": 0, "decode": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/experts" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json = _sample_server_payload(
+                    recording = state["recording"],
+                    norms_enabled = state["norms"],
+                    prefill = state["prefill"],
+                    decode = state["decode"],
+                ),
+            )
+        if request.url.path == "/experts/control" and request.method == "POST":
+            body = json.loads(request.content.decode())
+            act = body["action"]
+            if act == "start":
+                state["recording"] = True
+                state["norms"] = bool(body.get("norms", False))
+            elif act == "pause":
+                state["recording"] = False
+            elif act == "reset":
+                state["prefill"] = 0
+                state["decode"] = 0
+            return httpx.Response(200, json = {"ok": True, "recording": state["recording"]})
+        return httpx.Response(404)
+
+    mock_client = httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    monkeypatch.setattr(llama_experts.llama_http, "nonstreaming_client", lambda: mock_client)
+    monkeypatch.setattr(llama_experts, "get_llama_engine_version", lambda: "b9900")
+    monkeypatch.setattr(
+        experts_routes,
+        "_inspect_active_state",
+        lambda _routed = None: experts_routes._TargetBackendState(
+            llama_backend = backend,
+            active_model = "bartowski/OLMoE-1B-7B-0924-Instruct-GGUF:Q4_K_M",
+            hidden = False,
+            shared_blocked = False,
+            other_engine_active = False,
+        ),
+    )
+
+    active_ctx = {"acc": alice}
+
+    app = FastAPI()
+
+    async def _with_account_dep():
+        return active_ctx["acc"].account_id
+
+    app.dependency_overrides[get_current_subject] = _with_account_dep
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    app.include_router(experts_routes.router, prefix = "/api/inference")
+    client = TestClient(app)
+
+    # 1. Alice starts a new saved profile and records 12 prefill + 40 decode tokens.
+    r_start = run_as(
+        alice,
+        lambda: client.post(
+            "/api/inference/experts/profiles/start",
+            json = {"name": "Alice Coding Workload", "norms": True},
+        ),
+    )
+    assert r_start.status_code == 200
+    alice_pid = r_start.json()["id"]
+    assert r_start.json()["is_recording"] is True
+    assert r_start.json()["norms_enabled"] is True
+
+    state["prefill"] = 12
+    state["decode"] = 40
+
+    # 2. Cross-account isolation while Alice is actively recording:
+    # Bob and Owner must NEVER see Alice's active_profile_id, read her profile, poison Bob's DB,
+    # or delete Alice's recording!
+    active_ctx["acc"] = bob
+    bob_bundle = run_as(bob, lambda: client.get("/api/inference/experts/profiles")).json()
+    assert bob_bundle["live"]["active_profile_id"] is None
+    assert bob_bundle["profiles"] == []
+    assert bob_bundle["selected"] is None
+    assert (
+        run_as(bob, lambda: client.get(f"/api/inference/experts/profiles/{alice_pid}")).status_code
+        == 404
+    )
+    assert (
+        run_as(
+            bob, lambda: client.delete(f"/api/inference/experts/profiles/{alice_pid}")
+        ).status_code
+        == 404
+    )
+
+    active_ctx["acc"] = OWNER
+    owner_bundle = run_as(OWNER, lambda: client.get("/api/inference/experts/profiles")).json()
+    assert owner_bundle["live"]["active_profile_id"] is None
+    assert owner_bundle["profiles"] == []
+
+    # 3. Alice stops recording -> 12/40 tokens saved in Alice's studio.db.
+    active_ctx["acc"] = alice
+    r_stop = run_as(alice, lambda: client.post("/api/inference/experts/profiles/stop"))
+    assert r_stop.status_code == 200
+    assert r_stop.json()["profile"]["tokens"] == {"prefill": 12, "decode": 40}
+
+    # 4. Alice resumes the profile, generates 8 prefill + 60 decode tokens WITHOUT polling Monitor,
+    # and then the same MoE model reloads (new _process, recording=False, tokens=0).
+    r_resume = run_as(
+        alice,
+        lambda: client.post(f"/api/inference/experts/profiles/{alice_pid}/resume"),
+    )
+    assert r_resume.status_code == 200
+    state["prefill"] = 8
+    state["decode"] = 60
+
+    # Simulate pre-kill sync flush using a patched httpx.Client before process swap.
+    class _SyncClientStub:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def get(self, _url, headers = None):
+            _ = headers
+            return httpx.Response(
+                200,
+                json = _sample_server_payload(
+                    recording = True,
+                    norms_enabled = True,
+                    prefill = state["prefill"],
+                    decode = state["decode"],
+                ),
+            )
+
+    monkeypatch.setattr(llama_expert_profiles.httpx, "Client", _SyncClientStub)
+    llama_expert_profiles.flush_and_clear_active_expert_profile_sync(backend)
+
+    # New llama-server process starts paused at 0 tokens for the same MoE model:
+    backend._process = SimpleNamespace(pid = 7777)
+    state["recording"] = False
+    state["prefill"] = 0
+    state["decode"] = 0
+
+    # Polling after reload MUST preserve all 20 prefill + 100 decode tokens (never wipe to 0!).
+    alice_after_reload = run_as(
+        alice,
+        lambda: client.get(
+            f"/api/inference/experts/profiles?selected_id={alice_pid}"
+        ),
+    ).json()
+    assert alice_after_reload["selected"]["tokens"] == {"prefill": 20, "decode": 100}
+
+    # 5. Export v1.0 JSON and test standalone Import + Merge-into-profile + mismatched-norms guard.
+    r_export = run_as(
+        alice,
+        lambda: client.get(f"/api/inference/experts/profiles/{alice_pid}/export"),
+    )
+    assert r_export.status_code == 200
+    exported_doc = r_export.json()
+    assert exported_doc["tokens"] == {"prefill": 20, "decode": 100}
+
+    r_import = run_as(
+        alice,
+        lambda: client.post(
+            "/api/inference/experts/profiles/import",
+            json = {"profile": exported_doc, "name": "Imported Copy"},
+        ),
+    )
+    assert r_import.status_code == 200
+    imported_id = r_import.json()["id"]
+    assert imported_id != alice_pid
+    assert r_import.json()["tokens"] == {"prefill": 20, "decode": 100}
+
+    # Merging compatible norms=True document into Imported Copy doubles its tokens cleanly.
+    r_merge = run_as(
+        alice,
+        lambda: client.post(
+            "/api/inference/experts/profiles/import",
+            json = {"profile": exported_doc, "merge_into_id": imported_id},
+        ),
+    )
+    assert r_merge.status_code == 200
+    assert r_merge.json()["tokens"] == {"prefill": 40, "decode": 200}
+
+    # Merging a norms=False document into a norms=True profile is rejected (400) rather than
+    # corrupting weighted_norm_sum denominators.
+    router_only_doc = json.loads(json.dumps(exported_doc))
+    router_only_doc["source"]["norms_enabled"] = False
+    r_bad_merge = run_as(
+        alice,
+        lambda: client.post(
+            "/api/inference/experts/profiles/import",
+            json = {"profile": router_only_doc, "merge_into_id": imported_id},
+        ),
+    )
+    assert r_bad_merge.status_code == 400
+

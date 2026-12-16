@@ -49257,6 +49257,13 @@ class LlamaCppBackend:
 
     def _kill_process_body(self, *, teardown: bool):
         """Read both before terminate: getpgid fails once the leader is reaped and children reparent on exit; the visual server must be named while the link exists"""
+        if self._process is not None:
+            with contextlib.suppress(Exception):
+                from core.inference.llama_expert_profiles import (  # noqa: WPS433
+                    flush_and_clear_active_expert_profile_sync,
+                )
+
+                flush_and_clear_active_expert_profile_sync(self)
         self._stop_mtp_crash_watchdog()
         self._reset_effective_parallel_slots()
         if self._process is not None:
