@@ -7,7 +7,6 @@ import {
   temperatureLevel,
 } from "@/components/monitor-details";
 import { useTemperatureUnit } from "@/lib/temperature-unit";
-import { SegmentedPill } from "@/components/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { ToolbarTooltip } from "@/features/api-monitor/components/toolbar-tooltip";
 import type {
@@ -39,7 +38,6 @@ import {
   type CSSProperties,
   type ReactElement,
   useEffect,
-  useId,
   useMemo,
   useState,
 } from "react";
@@ -67,6 +65,8 @@ import {
   SystemSection,
   sensorWidgets,
 } from "./monitor-detailed";
+import { MonitorExperts } from "./monitor-experts";
+import { useExpertsStore } from "./experts-store";
 import {
   HiddenCardsHint,
   LayoutEditBar,
@@ -80,6 +80,7 @@ import {
   LiveDot,
   Meter,
   MetricCard,
+  MonitorSegmented,
   SURFACE,
   clampPercent,
   formatClock,
@@ -106,7 +107,7 @@ import {
   windowLabel,
 } from "./window-store";
 
-const VIEW_OPTIONS = [
+const BASE_VIEW_OPTIONS = [
   { value: "overview", label: "Overview" },
   { value: "detailed", label: "Detailed" },
 ] as const satisfies readonly { value: MonitorView; label: string }[];
@@ -142,44 +143,6 @@ function headerStatus(
     default:
       return { label: "Live", tone: "live" };
   }
-}
-
-function Segmented<T extends string | number>({
-  legend,
-  value,
-  options,
-  onChange,
-}: {
-  legend: string;
-  value: T;
-  options: readonly { value: T; label: string }[];
-  onChange: (value: T) => void;
-}): ReactElement {
-  const group = useId();
-  return (
-    <fieldset className="flex min-w-0">
-      <legend className="sr-only">{legend}</legend>
-      <div className="hub-tab-toggle inline-flex h-8 items-center rounded-full">
-        {options.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            aria-pressed={value === option.value}
-            onClick={() => onChange(option.value)}
-            className={cn(
-              "relative inline-flex h-8 items-center rounded-full px-3 text-ui-12 font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-              value === option.value
-                ? "text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {value === option.value && <SegmentedPill group={group} />}
-            <span className="cap-centered">{option.label}</span>
-          </button>
-        ))}
-      </div>
-    </fieldset>
-  );
 }
 
 function PhaseReadout({
@@ -1476,6 +1439,37 @@ export function MonitorPage(): ReactElement {
       : null;
   const [editing, setEditing] = useState(false);
 
+  const expertsRecording = useExpertsStore(
+    (state) => state.snapshot?.status === "ok" && state.snapshot.recording,
+  );
+  const expertsAvailable = Boolean(
+    api?.moe_experts_available || expertsRecording,
+  );
+  const effectiveView: MonitorView =
+    view === "experts" && !expertsAvailable ? "overview" : view;
+  const isExpertsView = effectiveView === "experts";
+
+  const viewOptions = useMemo(
+    () =>
+      expertsAvailable
+        ? [
+            ...BASE_VIEW_OPTIONS,
+            {
+              value: "experts" as const,
+              label: "Experts",
+              badge: expertsRecording ? <LiveDot tone="live" /> : undefined,
+            },
+          ]
+        : BASE_VIEW_OPTIONS,
+    [expertsAvailable, expertsRecording],
+  );
+
+  useEffect(() => {
+    if (isExpertsView && editing) {
+      setEditing(false);
+    }
+  }, [isExpertsView, editing]);
+
   useEffect(() => {
     if (!editing) {
       return;
@@ -1489,8 +1483,9 @@ export function MonitorPage(): ReactElement {
     return () => window.removeEventListener("keydown", onKey);
   }, [editing]);
 
-  const widgets: MonitorWidget[] = [
-    {
+  const widgets: MonitorWidget[] = [];
+  if (!isExpertsView) {
+    widgets.push({
       id: "model",
       title: "Model",
       span: 4,
@@ -1502,138 +1497,139 @@ export function MonitorPage(): ReactElement {
           windowMs={windowMs}
         />
       ),
-    },
-  ];
-  if (detailed && models.length > 1) {
-    widgets.push({
-      id: "models",
-      title: "Models",
-      span: 4,
-      element: <ModelsTable rows={models} />,
     });
-  }
-  widgets.push(
-    {
-      id: "cpu",
-      title: "CPU",
+    if (detailed && models.length > 1) {
+      widgets.push({
+        id: "models",
+        title: "Models",
+        span: 4,
+        element: <ModelsTable rows={models} />,
+      });
+    }
+    widgets.push(
+      {
+        id: "cpu",
+        title: "CPU",
+        span: 1,
+        element: (
+          <CpuCard
+            system={system}
+            counters={counters}
+            samples={samples}
+            windowMs={windowMs}
+          />
+        ),
+      },
+      {
+        id: "memory",
+        title: unified ? "Unified memory" : "Memory",
+        span: 1,
+        element: (
+          <MemoryCard
+            system={system}
+            unified={unified}
+            samples={samples}
+            windowMs={windowMs}
+          />
+        ),
+      },
+    );
+    if (devices.length > 0) {
+      devices.forEach((device, position) => {
+        const key = gpuKey(device, position);
+        const label =
+          devices.length > 1 ? gpuLabel(device, position) : undefined;
+        widgets.push({
+          id: `gpu-${key}`,
+          title: label ?? device.name ?? "GPU",
+          span: 1,
+          element: (
+            <GpuCard
+              label={label}
+              device={device}
+              sampleKey={key}
+              unified={unified}
+              samples={samples}
+              windowMs={windowMs}
+            />
+          ),
+        });
+      });
+    } else {
+      widgets.push({
+        id: "gpu",
+        title: "GPU",
+        span: 1,
+        element: <NoGpuCard system={system} />,
+      });
+    }
+    widgets.push({
+      id: "io",
+      title: "Disk and network",
       span: 1,
       element: (
-        <CpuCard
+        <IoCard
           system={system}
           counters={counters}
           samples={samples}
           windowMs={windowMs}
         />
       ),
-    },
-    {
-      id: "memory",
-      title: unified ? "Unified memory" : "Memory",
-      span: 1,
-      element: (
-        <MemoryCard
-          system={system}
-          unified={unified}
-          samples={samples}
-          windowMs={windowMs}
-        />
-      ),
-    },
-  );
-  if (devices.length > 0) {
-    devices.forEach((device, position) => {
-      const key = gpuKey(device, position);
-      const label = devices.length > 1 ? gpuLabel(device, position) : undefined;
-      widgets.push({
-        id: `gpu-${key}`,
-        title: label ?? device.name ?? "GPU",
+    });
+    if (detailed) {
+      widgets.push(
+        ...sensorWidgets({
+          energy: energyTotals,
+          devices,
+          unified,
+          counters,
+          samples,
+          windowMs,
+          temperatureUnit,
+        }),
+        {
+          id: "session",
+          title: "Session readings",
+          span: 4,
+          element: (
+            <SessionStrip totals={totals} energy={energy} counters={counters} />
+          ),
+        },
+      );
+    }
+    widgets.push(
+      {
+        id: "context",
+        title: "Context window",
         span: 1,
         element: (
-          <GpuCard
-            label={label}
-            device={device}
-            sampleKey={key}
-            unified={unified}
-            samples={samples}
-            windowMs={windowMs}
+          <ContextRing
+            fill={fill}
+            showModel={
+              new Set(
+                recentRequests(api, Number.POSITIVE_INFINITY).map(
+                  (entry) => entry.model,
+                ),
+              ).size > 1
+            }
           />
         ),
-      });
-    });
-  } else {
-    widgets.push({
-      id: "gpu",
-      title: "GPU",
-      span: 1,
-      element: <NoGpuCard system={system} />,
-    });
-  }
-  widgets.push({
-    id: "io",
-    title: "Disk and network",
-    span: 1,
-    element: (
-      <IoCard
-        system={system}
-        counters={counters}
-        samples={samples}
-        windowMs={windowMs}
-      />
-    ),
-  });
-  if (detailed) {
-    widgets.push(
-      ...sensorWidgets({
-        energy: energyTotals,
-        devices,
-        unified,
-        counters,
-        samples,
-        windowMs,
-        temperatureUnit,
-      }),
+      },
       {
-        id: "session",
-        title: "Session readings",
-        span: 4,
-        element: (
-          <SessionStrip totals={totals} energy={energy} counters={counters} />
-        ),
+        id: "requests",
+        title: "Recent requests",
+        span: 3,
+        element: <RequestsCard api={api} detailed={detailed} />,
       },
     );
-  }
-  widgets.push(
-    {
-      id: "context",
-      title: "Context window",
-      span: 1,
-      element: (
-        <ContextRing
-          fill={fill}
-          showModel={
-            new Set(
-              recentRequests(api, Number.POSITIVE_INFINITY).map(
-                (entry) => entry.model,
-              ),
-            ).size > 1
-          }
-        />
-      ),
-    },
-    {
-      id: "requests",
-      title: "Recent requests",
-      span: 3,
-      element: <RequestsCard api={api} detailed={detailed} />,
-    },
-  );
-  if (detailed) {
-    widgets.push({
-      id: "system",
-      title: "System",
-      span: 4,
-      element: <SystemSection counters={counters} />,
-    });
+    if (detailed) {
+      widgets.push({
+        id: "system",
+        title: "System",
+        span: 4,
+        element: <SystemSection counters={counters} />,
+      });
+    }
   }
 
   return (
@@ -1653,35 +1649,43 @@ export function MonitorPage(): ReactElement {
             </span>
           </div>
           <p className="text-sm text-muted-foreground">
-            Live hardware and model activity on this machine.
+            {isExpertsView
+              ? "Live Mixture-of-Experts routing activity and Core REAP pruning preview."
+              : "Live hardware and model activity on this machine."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Segmented
-            legend="View"
-            value={view}
-            options={VIEW_OPTIONS}
-            onChange={setView}
-          />
-          <Segmented
-            legend="Time window"
-            value={windowMs}
-            options={windowOptions}
-            onChange={setWindowMs}
-          />
+          {viewOptions.length > 1 && (
+            <MonitorSegmented
+              legend="View"
+              value={effectiveView}
+              options={viewOptions}
+              onChange={setView}
+            />
+          )}
+          {!isExpertsView && (
+            <MonitorSegmented
+              legend="Time window"
+              value={windowMs}
+              options={windowOptions}
+              onChange={setWindowMs}
+            />
+          )}
           <LiveMonitorToggle />
           <div className="flex items-center gap-0.5">
-            <CopySummaryButton
-              build={() =>
-                monitorSummary({
-                  api,
-                  system,
-                  counters,
-                  gpus: devices,
-                  at: new Date(),
-                })
-              }
-            />
+            {!isExpertsView && (
+              <CopySummaryButton
+                build={() =>
+                  monitorSummary({
+                    api,
+                    system,
+                    counters,
+                    gpus: devices,
+                    at: new Date(),
+                  })
+                }
+              />
+            )}
             <IconButton
               label={paused ? "Resume" : "Pause"}
               icon={paused ? PlayIcon : PauseIcon}
@@ -1689,12 +1693,14 @@ export function MonitorPage(): ReactElement {
               pressed={paused}
               onClick={() => setPaused((value) => !value)}
             />
-            <IconButton
-              label={editing ? "Done customizing" : "Customize layout"}
-              icon={Edit03Icon}
-              pressed={editing}
-              onClick={() => setEditing((value) => !value)}
-            />
+            {!isExpertsView && (
+              <IconButton
+                label={editing ? "Done customizing" : "Customize layout"}
+                icon={Edit03Icon}
+                pressed={editing}
+                onClick={() => setEditing((value) => !value)}
+              />
+            )}
             <IconButton
               label="System settings"
               icon={Settings01Icon}
@@ -1707,21 +1713,28 @@ export function MonitorPage(): ReactElement {
         </div>
       </header>
 
-      {editing && (
+      {editing && !isExpertsView && (
         <LayoutEditBar widgets={widgets} onDone={() => setEditing(false)} />
       )}
 
-      <div
-        className={cn(
-          "flex flex-col gap-5 transition-opacity",
-          stale && "opacity-60",
-        )}
-      >
-        <MonitorGrid widgets={widgets} editing={editing} />
-        {!editing && (
-          <HiddenCardsHint widgets={widgets} onShow={() => setEditing(true)} />
-        )}
-      </div>
+      {isExpertsView ? (
+        <MonitorExperts pagePaused={paused} />
+      ) : (
+        <div
+          className={cn(
+            "flex flex-col gap-5 transition-opacity",
+            stale && "opacity-60",
+          )}
+        >
+          <MonitorGrid widgets={widgets} editing={editing} />
+          {!editing && (
+            <HiddenCardsHint
+              widgets={widgets}
+              onShow={() => setEditing(true)}
+            />
+          )}
+        </div>
+      )}
     </main>
   );
 }

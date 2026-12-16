@@ -614,6 +614,8 @@ export interface ApiMonitorResponse {
   queue?: ApiMonitorQueue | null;
   /** Absent on older backends: treat only an explicit `false` as disabled. */
   logging_enabled?: boolean;
+  /** True when the caller has a visible chat llama-server hosting an MoE GGUF. */
+  moe_experts_available?: boolean;
   entries: ApiMonitorEntry[];
 }
 

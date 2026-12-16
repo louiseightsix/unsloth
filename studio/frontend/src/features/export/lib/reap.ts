@@ -32,7 +32,7 @@ function roundHalfEven(x: number): number {
 }
 
 /** Core's plan for one sparsity (unsloth/models/reap.py): experts dropped, and whether it runs. */
-function reapPlan(
+export function reapPlan(
   moe: MoeInfo,
   sparsity: number,
 ): { dropped: number; allowed: boolean } {
