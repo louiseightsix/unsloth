@@ -38,6 +38,8 @@ _ENGINE_PROBE_PATHS = frozenset(
         "detokenize",
         "embedding",
         "embeddings",
+        "experts",
+        "experts/control",
         "health",
         "infill",
         "lora-adapters",

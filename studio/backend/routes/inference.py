@@ -25429,16 +25429,51 @@ async def _forward_remote_approval_call(
     return content
 
 
+def _monitor_moe_experts_available() -> bool:
+    """True when the caller has a visible chat llama-server hosting an MoE GGUF."""
+    llama_backend = get_llama_cpp_backend()
+    primary_model = _monitor_active_model()
+    if (
+        getattr(llama_backend, "is_loaded", False)
+        and not getattr(llama_backend, "is_diffusion", False)
+        and not getattr(llama_backend, "_is_diffusion", False)
+        and (getattr(llama_backend, "_n_experts", None) or 0) > 1
+        and not account_access.resident_hidden("chat", primary_model)
+        and not (
+            account_access.managed_account()
+            and (
+                account_access.joins_resident_runtime("chat", primary_model)
+                or account_access.shares_resident_with_others("chat")
+            )
+        )
+    ):
+        return True
+    for slot in model_slots.visible():
+        slot_llama = getattr(slot, "llama", None)
+        if (
+            slot_llama is not None
+            and getattr(slot_llama, "is_loaded", False)
+            and not getattr(slot_llama, "is_diffusion", False)
+            and not getattr(slot_llama, "_is_diffusion", False)
+            and (getattr(slot_llama, "_n_experts", None) or 0) > 1
+        ):
+            return True
+    return False
+
+
 @studio_router.get("/monitor")
 async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
     """Return recent OpenAI-compatible API activity for Unsloth."""
     # Off-loop: first get_inference_backend() waits on hardware detection.
-    active_model, context_length, queue, direct_busy = await asyncio.to_thread(
-        lambda: (
-            _monitor_active_model(),
-            _monitor_context_length(),
-            _monitor_queue_state(),
-            _direct_llama_is_busy(),
+    active_model, context_length, queue, direct_busy, moe_experts_available = (
+        await asyncio.to_thread(
+            lambda: (
+                _monitor_active_model(),
+                _monitor_context_length(),
+                _monitor_queue_state(),
+                _direct_llama_is_busy(),
+                _monitor_moe_experts_available(),
+            )
         )
     )
     if account_access.resident_hidden("chat", active_model):
@@ -25463,6 +25498,7 @@ async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
         "active_requests": active_requests,
         "queue": queue,
         "logging_enabled": api_monitor.enabled,
+        "moe_experts_available": moe_experts_available,
         "entries": api_monitor.snapshot(include_details = False, subject = current_subject),
     }
 

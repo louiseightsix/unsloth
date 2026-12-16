@@ -5914,6 +5914,55 @@ def _spec_draft_sampling_flags(
     return ["--spec-draft-sampling", "probabilistic"]
 
 
+_EXPERT_STATS_ENV = "UNSLOTH_EXPERT_STATS"
+_EXPERT_STATS_FLAGS = frozenset({"--expert-stats", "--expert-stats-record"})
+_EXPERT_STATS_RECORD_FLAGS = frozenset({"--expert-stats-record"})
+_EXPERT_STATS_FALSEY = ("0", "false", "no", "off")
+
+
+def _expert_stats_flags(
+    caps: Optional[Mapping[str, Any]],
+    n_experts: Optional[int],
+    extra_args: Optional[Sequence[str]],
+    env: Optional[Mapping[str, str]] = None,
+) -> list[str]:
+    """``--expert-stats`` for MoE launches; starts paused so default inference pays zero overhead."""
+    env = os.environ if env is None else env
+    if not (caps or {}).get("supports_expert_stats"):
+        return []
+    if (n_experts or 0) <= 1:
+        return []
+    if str(env.get(_EXPERT_STATS_ENV) or "").strip().lower() in _EXPERT_STATS_FALSEY:
+        return []
+    if env.get("LLAMA_ARG_ENDPOINT_EXPERT_STATS") or env.get("LLAMA_ARG_EXPERT_STATS_RECORD"):
+        return []
+    if _extra_args_set_any_flag(extra_args, _EXPERT_STATS_FLAGS):
+        return []
+    return ["--expert-stats"]
+
+
+def _expert_stats_launch_state(
+    caps: Optional[Mapping[str, Any]],
+    emitted_flags: Sequence[str],
+    extra_args: Optional[Sequence[str]],
+    env: Optional[Mapping[str, str]] = None,
+) -> tuple[bool, bool, bool]:
+    """Return ``(supported, enabled, starts_recording)`` for a llama-server launch."""
+    env = os.environ if env is None else env
+    supported = bool((caps or {}).get("supports_expert_stats"))
+    if not supported:
+        return False, False, False
+    ep_env = str(env.get("LLAMA_ARG_ENDPOINT_EXPERT_STATS") or "").strip().lower()
+    rec_env = str(env.get("LLAMA_ARG_EXPERT_STATS_RECORD") or "").strip().lower()
+    env_record = bool(rec_env and rec_env not in _EXPERT_STATS_FALSEY)
+    env_enabled = env_record or bool(ep_env and ep_env not in _EXPERT_STATS_FALSEY)
+    arg_record = _extra_args_set_any_flag(extra_args, _EXPERT_STATS_RECORD_FLAGS)
+    arg_enabled = _extra_args_set_any_flag(extra_args, _EXPERT_STATS_FLAGS)
+    starts_recording = bool(arg_record or env_record)
+    enabled = bool(emitted_flags or arg_enabled or env_enabled)
+    return True, enabled, starts_recording
+
+
 def _extra_args_set_spec_type(extra_args: Optional[Iterable[str]]) -> bool:
     """User passed --spec-type / --spec-default? llama-server takes one
     --spec-type (comma-separated to chain), so suppress auto-emit."""
@@ -13262,6 +13311,9 @@ class LlamaCppBackend:
         self._n_layers: Optional[int] = None
         # Leading dense-layer count offsets --n-cpu-moe, which counts from layer 0.
         self._n_experts: Optional[int] = None
+        self._expert_stats_supported: bool = False
+        self._expert_stats_enabled: bool = False
+        self._expert_stats_record_on_start: bool = False
         self._leading_dense_block_count: Optional[int] = None
         self._n_kv_heads: Optional[int] = None
         self._n_kv_heads_by_layer: Optional[list[int]] = None
@@ -15728,6 +15780,7 @@ class LlamaCppBackend:
                 "ctx_checkpoints_default": None,
                 "supports_no_cache_prompt": False,
                 "supports_metrics": False,
+                "supports_expert_stats": False,
                 "supports_slot_save": False,
                 "supports_reasoning_budget": False,
                 "supports_reasoning_budget_message": False,
@@ -15811,6 +15864,7 @@ class LlamaCppBackend:
         ctx_checkpoints_default = None
         supports_no_cache_prompt = False
         supports_metrics = False
+        supports_expert_stats = False
         supports_slot_save = False
         supports_reasoning_budget = False
         supports_reasoning_budget_message = False
@@ -16049,6 +16103,7 @@ class LlamaCppBackend:
                 )
             supports_no_cache_prompt = _is_real("--no-cache-prompt")
             supports_metrics = _is_real("--metrics")
+            supports_expert_stats = bool(probe_ok and _is_real("--expert-stats"))
             supports_slot_save = _is_real("--slot-save-path")
             supports_reasoning_budget = _is_real("--reasoning-budget")
             supports_reasoning_budget_message = _is_real("--reasoning-budget-message")
@@ -16183,6 +16238,7 @@ class LlamaCppBackend:
             "ctx_checkpoints_default": ctx_checkpoints_default,
             "supports_no_cache_prompt": supports_no_cache_prompt,
             "supports_metrics": supports_metrics,
+            "supports_expert_stats": supports_expert_stats,
             "supports_slot_save": supports_slot_save,
             "supports_reasoning_budget": supports_reasoning_budget,
             "supports_reasoning_budget_message": supports_reasoning_budget_message,
@@ -33866,6 +33922,9 @@ class LlamaCppBackend:
                 # Returns before the launch block; diffusion ignores the budget, so a previous
                 # llama-server's fraction would relaunch a healthy diffusion server on every Apply.
                 self._vram_fraction_launched = None
+                self._expert_stats_supported = False
+                self._expert_stats_enabled = False
+                self._expert_stats_record_on_start = False
                 # Outside the lock; Auto fit reads VRAM a killed runner holds until reclaimed.
                 self._wait_for_vram_settle(
                     since_kill = self._last_kill_monotonic,
@@ -42166,6 +42225,13 @@ class LlamaCppBackend:
                 if server_caps.get("supports_metrics"):
                     if not _extra_args_set_any_flag(extra_args, {"--metrics", "--no-metrics"}):
                         cmd.append("--metrics")
+                _expert_flags = _expert_stats_flags(server_caps, self._n_experts, extra_args)
+                cmd.extend(_expert_flags)
+                (
+                    self._expert_stats_supported,
+                    self._expert_stats_enabled,
+                    self._expert_stats_record_on_start,
+                ) = _expert_stats_launch_state(server_caps, _expert_flags, extra_args)
                 self._slot_save_dir = None
                 self._slot_save_binary = None
                 self._prompt_cache_disabled = False
@@ -48845,6 +48911,9 @@ class LlamaCppBackend:
             self._spec_draft_n_max = None
             self._n_layers = None
             self._n_experts = None
+            self._expert_stats_supported = False
+            self._expert_stats_enabled = False
+            self._expert_stats_record_on_start = False
             self._leading_dense_block_count = None
             self._n_kv_heads = None
             self._n_kv_heads_by_layer = None
