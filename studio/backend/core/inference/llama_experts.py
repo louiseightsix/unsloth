@@ -626,6 +626,21 @@ async def control_expert_stats(
     client: Optional[httpx.AsyncClient] = None,
 ) -> tuple[int, dict[str, Any]]:
     """Send POST /experts/control to llama-server and return (http_status, response_dict)."""
+    if action in ("pause", "reset"):
+        try:
+            from core.inference.llama_expert_profiles import (  # noqa: WPS433
+                flush_active_profile_on_legacy_control,
+            )
+
+            await flush_active_profile_on_legacy_control(
+                llama_backend,
+                action,
+                public_model_id = public_model_id,
+                client = client,
+            )
+        except Exception:
+            pass
+
     status_code, payload = await _post_llama_control(
         llama_backend,
         action,

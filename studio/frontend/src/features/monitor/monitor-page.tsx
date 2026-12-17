@@ -1440,10 +1440,15 @@ export function MonitorPage(): ReactElement {
   const [editing, setEditing] = useState(false);
 
   const expertsRecording = useExpertsStore(
-    (state) => state.snapshot?.status === "ok" && state.snapshot.recording,
+    (state) =>
+      (state.snapshot?.status === "ok" && state.snapshot.recording) ||
+      Boolean(state.liveHeader?.recording),
+  );
+  const hasSavedProfiles = useExpertsStore(
+    (state) => state.profiles.length > 0,
   );
   const expertsAvailable = Boolean(
-    api?.moe_experts_available || expertsRecording,
+    api?.moe_experts_available || expertsRecording || hasSavedProfiles,
   );
   const effectiveView: MonitorView =
     view === "experts" && !expertsAvailable ? "overview" : view;

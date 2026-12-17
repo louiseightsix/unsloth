@@ -11,6 +11,7 @@ SANDBOX_SESSION = "media-sandbox-session"
 SANDBOX_FILE = "notes.txt"
 SEARCH_IMAGE_ID = "a1b2c3d4e5f6"
 MODEL_ID = "media-local-model-Q4_K_M"
+EXPERT_PROFILE_ID = "e1f2a3b4c5d67890a1b2c3d4e5f60718"
 
 IMAGE_LINK_QUERY: dict[str, str] = {}
 VIDEO_LINK_QUERY: dict[str, str] = {}
@@ -88,6 +89,36 @@ def _wav_bytes() -> bytes:
         handle.setframerate(8000)
         handle.writeframes(b"\x00\x00" * 64)
     return buf.getvalue()
+
+
+@seeder("expert-profile")
+def seed_expert_profile(account) -> dict[str, str]:
+    from core.inference import llama_expert_profiles
+    from utils.account_context import run_as
+
+    record = {
+        "id": EXPERT_PROFILE_ID,
+        "name": SENTINEL,
+        "schema_version": "1.0",
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "norms_enabled": False,
+        "recording_started_at": "2026-01-01T00:00:00Z",
+        "recording_duration_s": 1.0,
+        "model": {
+            "name": "test-moe.gguf",
+            "model_id": "test/moe",
+            "architecture": "olmoe",
+            "n_layers": 2,
+            "n_moe_layers": 1,
+            "n_experts": 2,
+            "n_expert_used": 1,
+        },
+        "tokens": {"prefill": 1, "decode": 2},
+        "layers": [],
+    }
+    run_as(account, llama_expert_profiles.save_profile_record, record)
+    return {"profile_id": EXPERT_PROFILE_ID}
 
 
 @seeder("media-audio")
@@ -511,6 +542,25 @@ FACTORIES = {
         "media-sandbox", fragment = SENTINEL
     ),
     "routes.inference:HEAD:/sandbox/{session_id}/{filename:path}": Factory("media-sandbox"),
+    "routes.experts:GET:/experts/profiles/{profile_id}": Factory(
+        "expert-profile", fragment = SENTINEL
+    ),
+    "routes.experts:PATCH:/experts/profiles/{profile_id}": Factory(
+        "expert-profile", {"name": "renamed-profile"}, fragment = "renamed-profile"
+    ),
+    "routes.experts:DELETE:/experts/profiles/{profile_id}": Factory(
+        "expert-profile", fragment = '"deleted":true'
+    ),
+    "routes.experts:GET:/experts/profiles/{profile_id}/export": Factory(
+        "expert-profile", fragment = SENTINEL
+    ),
+    "routes.experts:POST:/experts/profiles/{profile_id}/resume": Factory(
+        "expert-profile",
+        right = (409,),
+        self_expected = (409,),
+        fragment = "No model",
+        reason = "no llama-server is loaded in the route matrix, so past the per-account profile check resume refuses with 409",
+    ),
 }
 
 _NPU_INSTALLATION_MODEL = (

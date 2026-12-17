@@ -25458,6 +25458,13 @@ def _monitor_moe_experts_available() -> bool:
             and (getattr(slot_llama, "_n_experts", None) or 0) > 1
         ):
             return True
+    try:
+        from core.inference.llama_expert_profiles import has_saved_expert_profiles
+
+        if has_saved_expert_profiles():
+            return True
+    except Exception:
+        pass
     return False
 
 

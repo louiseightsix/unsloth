@@ -18,6 +18,7 @@ import {
   isPrunePctAllowed,
   layerCells,
   maxAllowedPrunePct,
+  parseExpertProfileJson,
   phaseSelectionsLabel,
   phaseTokenCount,
   summarizeExperts,
@@ -286,4 +287,56 @@ test("giniCoefficient, formatDurationS, and formatMetricValue handle edge cases"
   assert.equal(phaseSelectionsLabel("all", false), "selections");
   assert.equal(phaseSelectionsLabel("decode"), "Generation selections");
   assert.equal(phaseSelectionsLabel("prefill", false), "prompt selections");
+});
+
+test("parseExpertProfileJson validates Profile v1.0 schema, dimensions, and non-negative bounds", () => {
+  const validDoc = {
+    schema_version: "1.0",
+    source: { app: "unsloth-studio", norms_enabled: true, recording_duration_s: 42 },
+    model: UNGROUPED_MODEL,
+    tokens: { prefill: 12, decode: 40 },
+    layers: [LAYER_0, LAYER_15],
+  };
+  const parsed = parseExpertProfileJson(JSON.stringify(validDoc));
+  assert.equal(parsed.schema_version, "1.0");
+
+  assert.throws(() => parseExpertProfileJson(""), /empty/i);
+  assert.throws(() => parseExpertProfileJson("{bad"), /Invalid JSON/i);
+  assert.throws(
+    () => parseExpertProfileJson(JSON.stringify({ ...validDoc, schema_version: "2.0" })),
+    /schema_version/i,
+  );
+  assert.throws(
+    () =>
+      parseExpertProfileJson(
+        JSON.stringify({ ...validDoc, model: { ...UNGROUPED_MODEL, n_experts: 1 } }),
+      ),
+    /n_experts/i,
+  );
+  assert.throws(
+    () =>
+      parseExpertProfileJson(
+        JSON.stringify({ ...validDoc, tokens: { prefill: -1, decode: 10 } }),
+      ),
+    /non-negative/i,
+  );
+  assert.throws(
+    () => parseExpertProfileJson(JSON.stringify({ ...validDoc, layers: [] })),
+    /no MoE layers/i,
+  );
+  assert.throws(
+    () =>
+      parseExpertProfileJson(
+        JSON.stringify({
+          ...validDoc,
+          layers: [
+            {
+              ...LAYER_0,
+              decode: { counts: [-5, 1, 2, 3], weight_sum: [1, 1, 1, 1] },
+            },
+          ],
+        }),
+      ),
+    /negative/i,
+  );
 });

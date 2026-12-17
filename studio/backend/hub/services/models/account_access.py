@@ -349,6 +349,12 @@ def retire_resident_shares(account_id: str) -> None:
     with _sharers_lock:
         for sharers in _resident_sharers.values():
             sharers.discard(account_id)
+    try:
+        from core.inference.llama_expert_profiles import clear_active_profiles_for_account
+
+        clear_active_profiles_for_account(account_id)
+    except Exception:
+        pass
 
 
 def resident_shared_with(modality: str, account_id: str) -> bool:
