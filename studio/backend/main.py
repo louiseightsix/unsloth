@@ -505,6 +505,7 @@ from routes import (
     chat_history_router,
     data_recipe_router,
     datasets_router,
+    experts_router,
     export_router,
     external_import_router,
     inference_router,
@@ -2388,6 +2389,7 @@ app.include_router(
 app.include_router(inference_router, prefix = "/api/inference", tags = ["inference"])
 # Unsloth-only inference endpoints (cancel, etc.) are not on the /v1 OpenAI-compat prefix.
 app.include_router(inference_studio_router, prefix = "/api/inference", tags = ["inference"])
+app.include_router(experts_router, prefix = "/api/inference", tags = ["inference"])
 
 # Unsloth-only text-to-video endpoints; not exposed on the /v1 OpenAI-compat prefix.
 app.include_router(video_router, prefix = "/api/inference", tags = ["inference"])
