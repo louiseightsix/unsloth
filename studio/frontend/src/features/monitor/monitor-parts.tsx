@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { SegmentedPill } from "@/components/segmented-control";
 import { withTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -9,6 +10,7 @@ import {
   Fragment,
   type ReactElement,
   type ReactNode,
+  useId,
 } from "react";
 import type { MonitorSample } from "./live-history";
 import { type ChartSeries, TimeSeriesChart } from "./time-series";
@@ -223,6 +225,54 @@ export function Meter({
         )}
       </div>
     </div>
+  );
+}
+
+export function MonitorSegmented<T extends string | number>({
+  legend,
+  value,
+  options,
+  onChange,
+  size = "md",
+}: {
+  legend: string;
+  value: T;
+  options: readonly { value: T; label: string; badge?: ReactNode }[];
+  onChange: (value: T) => void;
+  size?: "sm" | "md";
+}): ReactElement {
+  const group = useId();
+  const compact = size === "sm";
+  return (
+    <fieldset className="flex min-w-0">
+      <legend className="sr-only">{legend}</legend>
+      <div
+        className={cn(
+          "hub-tab-toggle inline-flex items-center rounded-full",
+          compact ? "h-7" : "h-8",
+        )}
+      >
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={value === option.value}
+            onClick={() => onChange(option.value)}
+            className={cn(
+              "relative inline-flex items-center gap-1.5 rounded-full font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              compact ? "h-7 px-2.5 text-ui-11" : "h-8 px-3 text-ui-12",
+              value === option.value
+                ? "text-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {value === option.value && <SegmentedPill group={group} />}
+            <span className="cap-centered">{option.label}</span>
+            {option.badge}
+          </button>
+        ))}
+      </div>
+    </fieldset>
   );
 }
 
