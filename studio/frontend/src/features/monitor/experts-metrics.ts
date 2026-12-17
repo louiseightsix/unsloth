@@ -21,6 +21,7 @@ export type ExpertMetric =
   | "weight_sum"
   | "mean_weight"
   | "reap_saliency";
+export type ExpertScale = "log" | "linear";
 
 export const PHASE_LABELS: Record<ExpertPhase, string> = {
   all: "All",
@@ -779,6 +780,54 @@ export function computeDistributionDriftPct(
   }
 
   return compared > 0 ? (tvdSum / compared) * 100 : null;
+}
+
+export function scaleIntensity(
+  value: number,
+  maxValue: number,
+  scale: ExpertScale,
+): number {
+  if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(maxValue) || maxValue <= 0) {
+    return 0;
+  }
+  if (scale === "linear") {
+    return Math.max(0, Math.min(1, value / maxValue));
+  }
+  const denom = Math.log1p(maxValue);
+  if (denom <= 0) {
+    return 0;
+  }
+  return Math.max(0, Math.min(1, Math.log1p(value) / denom));
+}
+
+/**
+ * Downsamples a row of expert cells into `bucketCount` pixel columns using max-pooling so
+ * high-expert-count models (256-512 experts) never overwrite hot experts with adjacent cold cells.
+ */
+export function computeHeatmapRowBuckets(
+  cells: readonly ExpertCell[],
+  maxValue: number,
+  scale: ExpertScale,
+  bucketCount: number,
+): number[] {
+  const n = cells.length;
+  if (n === 0 || bucketCount <= 0) {
+    return [];
+  }
+  const buckets = Math.min(n, Math.floor(bucketCount));
+  const out = new Array<number>(buckets).fill(0);
+  for (let i = 0; i < n; i++) {
+    const cell = cells[i];
+    if (!cell || cell.count <= 0) {
+      continue;
+    }
+    const b = Math.min(buckets - 1, Math.floor((i * buckets) / n));
+    const intensity = scaleIntensity(cell.value, maxValue, scale);
+    if (intensity > (out[b] ?? 0)) {
+      out[b] = intensity;
+    }
+  }
+  return out;
 }
 
 export function formatDurationS(seconds: number): string {

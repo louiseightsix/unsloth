@@ -10,6 +10,7 @@ import {
   type ExpertStatsResponse,
   computeDistributionDriftPct,
   computeGlobalPrunePreview,
+  computeHeatmapRowBuckets,
   computePrunePreview,
   extractPhaseArrays,
   formatDurationS,
@@ -20,6 +21,7 @@ import {
   maxAllowedPrunePct,
   phaseSelectionsLabel,
   phaseTokenCount,
+  scaleIntensity,
   summarizeExperts,
 } from "../src/features/monitor/experts-metrics.ts";
 
@@ -286,4 +288,29 @@ test("giniCoefficient, formatDurationS, and formatMetricValue handle edge cases"
   assert.equal(phaseSelectionsLabel("all", false), "selections");
   assert.equal(phaseSelectionsLabel("decode"), "Generation selections");
   assert.equal(phaseSelectionsLabel("prefill", false), "prompt selections");
+});
+
+test("scaleIntensity and computeHeatmapRowBuckets preserve hot experts under sub-pixel compression", () => {
+  assert.equal(scaleIntensity(0, 100, "log"), 0);
+  assert.equal(scaleIntensity(100, 100, "linear"), 1);
+  assert.ok(scaleIntensity(10, 100, "log") > scaleIntensity(10, 100, "linear"));
+
+  // 512 experts with a single hot expert at #129 surrounded by 511 cold experts compressed to 64 pixel columns
+  const counts = new Array<number>(512).fill(0);
+  const weights = new Array<number>(512).fill(0);
+  counts[129] = 250;
+  weights[129] = 120;
+  const wideLayer: ExpertLayerStats = {
+    layer_idx: 8,
+    n_experts: 512,
+    n_expert_used: 8,
+    prefill: { counts: new Array<number>(512).fill(0), weight_sum: new Array<number>(512).fill(0) },
+    decode: { counts, weight_sum: weights },
+  };
+  const cells = layerCells(wideLayer, "decode", "activations", false);
+  const buckets = computeHeatmapRowBuckets(cells, 250, "log", 64);
+  assert.equal(buckets.length, 64);
+  const hotBucket = Math.floor((129 * 64) / 512);
+  assert.equal(buckets[hotBucket], 1);
+  assert.equal(buckets.filter((v) => v > 0).length, 1);
 });

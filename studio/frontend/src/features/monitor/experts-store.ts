@@ -13,6 +13,7 @@ import {
   type ExpertControlAction,
   type ExpertMetric,
   type ExpertPhase,
+  type ExpertScale,
   type ExpertStatsResponse,
   computeDistributionDriftPct,
   phaseTokenCount,
@@ -42,11 +43,13 @@ interface ExpertsState {
   prunePreviewPct: number;
   selectedLayerIdx: number | null;
   sortBySaliency: boolean;
+  scale: ExpertScale;
   setPhase: (phase: ExpertPhase) => void;
   setMetric: (metric: ExpertMetric) => void;
   setPrunePreviewPct: (pct: number) => void;
   setSelectedLayerIdx: (layerIdx: number | null) => void;
   setSortBySaliency: (sorted: boolean) => void;
+  setScale: (scale: ExpertScale) => void;
   clearError: () => void;
   resetStore: () => void;
   refresh: () => Promise<void>;
@@ -123,6 +126,7 @@ export const useExpertsStore = create<ExpertsState>((set, get) => ({
   prunePreviewPct: 25,
   selectedLayerIdx: null,
   sortBySaliency: true,
+  scale: "log",
 
   setPhase: (phase) =>
     set((state) => {
@@ -136,6 +140,7 @@ export const useExpertsStore = create<ExpertsState>((set, get) => ({
   setPrunePreviewPct: (prunePreviewPct) => set({ prunePreviewPct }),
   setSelectedLayerIdx: (selectedLayerIdx) => set({ selectedLayerIdx }),
   setSortBySaliency: (sortBySaliency) => set({ sortBySaliency }),
+  setScale: (scale) => set({ scale }),
   clearError: () => set({ pollError: null, actionError: null }),
   resetStore: () => {
     requestEpoch += 1;
