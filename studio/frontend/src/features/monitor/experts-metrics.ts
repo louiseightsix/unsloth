@@ -42,8 +42,11 @@ export function phaseSelectionsLabel(
 }
 
 export interface ExpertPhaseBucket {
+  tokens?: number;
   counts: number[];
   weight_sum: number[];
+  norm_tokens?: number;
+  norm_counts?: number[];
   weighted_norm_sum?: number[];
 }
 
@@ -102,6 +105,7 @@ export interface PhaseArrays {
   counts: number[];
   weightSum: number[];
   weightedNormSum: number[];
+  normCounts: number[];
   totalSelections: number;
   totalWeight: number;
   effectiveTokens: number;
@@ -258,6 +262,13 @@ export function extractPhaseArrays(
   const counts = new Array<number>(n);
   const weightSum = new Array<number>(n);
   const weightedNormSum = new Array<number>(n);
+  const normCounts = new Array<number>(n);
+  const hasPrefillNormCounts =
+    Array.isArray(layer.prefill.norm_counts) &&
+    layer.prefill.norm_counts.length > 0;
+  const hasDecodeNormCounts =
+    Array.isArray(layer.decode.norm_counts) &&
+    layer.decode.norm_counts.length > 0;
   let totalSelections = 0;
   let totalWeight = 0;
 
@@ -265,29 +276,40 @@ export function extractPhaseArrays(
     const pc = layer.prefill.counts[i] ?? 0;
     const pw = layer.prefill.weight_sum[i] ?? 0;
     const pn = layer.prefill.weighted_norm_sum?.[i] ?? 0;
+    const pnc = hasPrefillNormCounts
+      ? (layer.prefill.norm_counts?.[i] ?? 0)
+      : pc;
     const dc = layer.decode.counts[i] ?? 0;
     const dw = layer.decode.weight_sum[i] ?? 0;
     const dn = layer.decode.weighted_norm_sum?.[i] ?? 0;
+    const dnc = hasDecodeNormCounts
+      ? (layer.decode.norm_counts?.[i] ?? 0)
+      : dc;
 
     let c = 0;
     let w = 0;
     let wn = 0;
+    let nc = 0;
     if (phase === "prefill") {
       c = pc;
       w = pw;
       wn = pn;
+      nc = pnc;
     } else if (phase === "decode") {
       c = dc;
       w = dw;
       wn = dn;
+      nc = dnc;
     } else {
       c = pc + dc;
       w = pw + dw;
       wn = pn + dn;
+      nc = pnc + dnc;
     }
     counts[i] = c;
     weightSum[i] = w;
     weightedNormSum[i] = wn;
+    normCounts[i] = nc;
     totalSelections += c;
     totalWeight += w;
   }
@@ -297,6 +319,7 @@ export function extractPhaseArrays(
     counts,
     weightSum,
     weightedNormSum,
+    normCounts,
     totalSelections,
     totalWeight,
     effectiveTokens: totalSelections / topK,
@@ -344,7 +367,7 @@ export function layerCells(
   sortBySaliency = false,
   model: ExpertModelInfo | null = null,
 ): ExpertCell[] {
-  const { counts, weightSum, weightedNormSum, totalSelections } =
+  const { counts, weightSum, weightedNormSum, normCounts, totalSelections } =
     extractPhaseArrays(layer, phase);
   const n = counts.length;
   const moe = layerMoeShape(layer, model);
@@ -355,10 +378,11 @@ export function layerCells(
   const cells: ExpertCell[] = new Array<ExpertCell>(n);
   for (let i = 0; i < n; i++) {
     const count = counts[i] ?? 0;
+    const normCount = normCounts[i] ?? count;
     const w = weightSum[i] ?? 0;
     const wn = weightedNormSum[i] ?? 0;
     const meanWeight = count > 0 ? w / count : 0;
-    const reapSaliency = count > 0 ? wn / count : 0;
+    const reapSaliency = normCount > 0 ? wn / normCount : 0;
     const sharePct = totalSelections > 0 ? (count / totalSelections) * 100 : 0;
     cells[i] = {
       expertIdx: i,

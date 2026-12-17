@@ -108,7 +108,7 @@ export function MonitorExperts({
   const control = useExpertsStore((s) => s.control);
   const exportProfile = useExpertsStore((s) => s.exportProfile);
 
-  // Router-only (0% overhead) by default; opt-in REAP activation norms (~2-5% decode overhead).
+  // Router-only (0% overhead) by default; opt-in REAP activation norms add extra norm ops while recording.
   const [collectNorms, setCollectNorms] = useState(false);
   const [exportedFile, setExportedFile] = useState<string | null>(null);
 
@@ -319,7 +319,7 @@ export function MonitorExperts({
               <InfoHint>
                 {hasRecordedTokens && !recording
                   ? "Reset current counts before toggling REAP saliency so per-expert averages stay consistent."
-                  : "Scores each expert by router weight × output norm (~2–5% slower generation while recording)."}
+                  : "Scores each expert by router weight × output norm (adds extra norm ops only while recording)."}
               </InfoHint>
             </div>
 
@@ -465,6 +465,7 @@ export function MonitorExperts({
         preview={globalPreview}
         summary={summary}
         phase={phase}
+        metric={effectiveMetric}
         prunePreviewPct={prunePreviewPct}
         normsEnabled={normsEnabled}
         isRecording={recording}

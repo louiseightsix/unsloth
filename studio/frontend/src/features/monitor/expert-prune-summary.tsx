@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import type { ReactElement } from "react";
 import {
   type ExpertLayerStats,
+  type ExpertMetric,
   type ExpertModelInfo,
   type ExpertPhase,
   type GlobalPrunePreview,
@@ -19,12 +20,20 @@ import { DIVIDER, SURFACE } from "./monitor-parts";
 
 const SPARSITY_PRESETS = [10, 20, 25, 35, 50] as const;
 
+const RANKING_METRIC_LABELS: Record<ExpertMetric, string> = {
+  reap_saliency: "mean REAP saliency",
+  activations: "selection count",
+  weight_sum: "router weight sum",
+  mean_weight: "mean router weight",
+};
+
 export function GlobalPruneCard({
   layers,
   model,
   preview,
   summary,
   phase,
+  metric,
   prunePreviewPct,
   normsEnabled,
   isRecording,
@@ -35,6 +44,7 @@ export function GlobalPruneCard({
   preview: GlobalPrunePreview;
   summary: OverallExpertSummary;
   phase: ExpertPhase;
+  metric: ExpertMetric;
   prunePreviewPct: number;
   normsEnabled: boolean;
   isRecording: boolean;
@@ -181,8 +191,8 @@ export function GlobalPruneCard({
               : "Router weight affected"}
             <InfoHint>
               {preview.prunedReapSharePct !== null
-                ? "Mean per-layer share of router-weighted expert output norm (sum of weight × ||output||) carried by removed experts. Experts are ranked by mean REAP saliency."
-                : "Share of total router gating weight carried by the removed experts across all MoE layers."}
+                ? `Mean per-layer share of router-weighted expert output norm (sum of weight × ||output||) carried by removed experts. Experts are ranked by ${RANKING_METRIC_LABELS[metric]}.`
+                : `Share of total router gating weight carried by the removed experts across all MoE layers. Experts are ranked by ${RANKING_METRIC_LABELS[metric]}.`}
             </InfoHint>
           </span>
           <span

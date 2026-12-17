@@ -274,6 +274,50 @@ test("computeDistributionDriftPct ignores cross-phase token growth", () => {
   );
 });
 
+test("layerCells uses norm_counts as denominator for reapSaliency and falls back to counts when omitted", () => {
+  // Mid-session norms toggle: norm_counts < counts so weighted_norm_sum must divide by norm_counts.
+  const midSessionLayer: ExpertLayerStats = {
+    layer_idx: 4,
+    n_experts: 4,
+    n_expert_used: 2,
+    prefill: {
+      tokens: 20,
+      counts: [10, 8, 2, 0],
+      weight_sum: [5.0, 4.0, 1.0, 0.0],
+      norm_tokens: 5,
+      norm_counts: [2, 4, 0, 0],
+      weighted_norm_sum: [12.0, 8.0, 0.0, 0.0],
+    },
+    decode: {
+      tokens: 100,
+      counts: [100, 50, 20, 0],
+      weight_sum: [50.0, 20.0, 6.0, 0.0],
+      norm_tokens: 15,
+      norm_counts: [10, 5, 0, 0],
+      weighted_norm_sum: [30.0, 25.0, 0.0, 0.0],
+    },
+  };
+
+  const decodeCells = layerCells(midSessionLayer, "decode", "reap_saliency");
+  assert.equal(decodeCells[0]?.reapSaliency, 3.0); // 30 / 10, not 30 / 100
+  assert.equal(decodeCells[1]?.reapSaliency, 5.0); // 25 / 5, not 25 / 50
+  assert.equal(decodeCells[2]?.reapSaliency, 0); // normCount === 0 -> 0 (no NaN)
+  assert.equal(decodeCells[3]?.reapSaliency, 0);
+  assert.equal(decodeCells[1]?.value, 5.0);
+
+  const allCells = layerCells(midSessionLayer, "all", "reap_saliency");
+  assert.equal(allCells[0]?.reapSaliency, 42.0 / 12); // (12 + 30) / (2 + 10)
+  assert.equal(allCells[1]?.reapSaliency, 33.0 / 9); // (8 + 25) / (4 + 5)
+  assert.equal(allCells[2]?.reapSaliency, 0);
+
+  // Older server omitting norm_counts falls back to counts per phase.
+  const legacyCells = layerCells(LAYER_0, "decode", "reap_saliency");
+  assert.equal(legacyCells[0]?.reapSaliency, 50.0 / 50);
+  assert.equal(legacyCells[1]?.reapSaliency, 16.0 / 20);
+  assert.equal(legacyCells[2]?.reapSaliency, 6.0 / 10);
+  assert.equal(legacyCells[3]?.reapSaliency, 0);
+});
+
 test("giniCoefficient, formatDurationS, and formatMetricValue handle edge cases", () => {
   assert.equal(giniCoefficient([0, 0, 0, 0]), 0);
   assert.equal(giniCoefficient([10, 10, 10, 10]), 0);
