@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -382,3 +383,137 @@ def test_normalize_sorts_layers_by_layer_idx():
         public_model_id = "bartowski/OLMoE-1B-7B-0924-Instruct-GGUF:Q4_K_M",
     )
     assert [layer["layer_idx"] for layer in snap["layers"]] == [0, 15]
+
+
+def test_normalize_forwards_layer_tokens_and_norm_denominators():
+    llama_experts.reset_session_cache()
+    backend = _fake_backend()
+
+    # norms_enabled=True forwards tokens, norm_counts, norm_tokens, and weighted_norm_sum.
+    payload_on = _sample_server_payload(recording = True, norms_enabled = True)
+    payload_on["layers"][0]["prefill"].update(
+        {"tokens": 12, "norm_tokens": 5, "norm_counts": [4, 3, 2, 0]}
+    )
+    payload_on["layers"][0]["decode"].update(
+        {"tokens": 40.0, "norm_tokens": 20.0, "norm_counts": [19, 15, 6, 0]}
+    )
+    payload_on["layers"][1]["prefill"].update(
+        {"tokens": 1, "norm_tokens": 1, "norm_counts": [1, 1, 0, 0]}
+    )
+    payload_on["layers"][1]["decode"].update(
+        {"tokens": 40, "norm_tokens": 20, "norm_counts": [20, 10, 8, 2]}
+    )
+
+    snap_on = llama_experts.normalize_server_snapshot(
+        payload_on,
+        llama_backend = backend,
+        public_model_id = "bartowski/OLMoE-1B-7B-0924-Instruct-GGUF:Q4_K_M",
+    )
+    p0 = snap_on["layers"][0]["prefill"]
+    d0 = snap_on["layers"][0]["decode"]
+    assert p0["tokens"] == 12
+    assert p0["norm_tokens"] == 5
+    assert p0["norm_counts"] == [4, 3, 2, 0]
+    assert p0["weighted_norm_sum"] == [7.0, 5.6, 3.8, 0.0]
+    assert d0["tokens"] == 40 and isinstance(d0["tokens"], int)
+    assert d0["norm_tokens"] == 20 and isinstance(d0["norm_tokens"], int)
+    assert d0["norm_counts"] == [19, 15, 6, 0]
+    assert d0["weighted_norm_sum"] == [28.4, 21.0, 6.2, 0.0]
+
+    # norms_enabled=False keeps per-layer tokens when present, but strips zeroed norm fields.
+    payload_off = _sample_server_payload(
+        recording = True, norms_enabled = False, emit_zero_norms = True
+    )
+    for layer in payload_off["layers"]:
+        for phase in ("prefill", "decode"):
+            layer[phase]["tokens"] = 12 if phase == "prefill" else 40
+            layer[phase]["norm_tokens"] = 0
+            layer[phase]["norm_counts"] = [0, 0, 0, 0]
+
+    snap_off = llama_experts.normalize_server_snapshot(
+        payload_off,
+        llama_backend = backend,
+        public_model_id = "bartowski/OLMoE-1B-7B-0924-Instruct-GGUF:Q4_K_M",
+    )
+    for layer in snap_off["layers"]:
+        assert layer["prefill"]["tokens"] == 12
+        assert layer["decode"]["tokens"] == 40
+        for phase in ("prefill", "decode"):
+            assert "weighted_norm_sum" not in layer[phase]
+            assert "norm_counts" not in layer[phase]
+            assert "norm_tokens" not in layer[phase]
+
+    # Older servers omitting tokens / norm_counts / norm_tokens remain backwards compatible.
+    legacy_on = _sample_server_payload(recording = True, norms_enabled = True)
+    snap_legacy = llama_experts.normalize_server_snapshot(
+        legacy_on,
+        llama_backend = backend,
+        public_model_id = "bartowski/OLMoE-1B-7B-0924-Instruct-GGUF:Q4_K_M",
+    )
+    for layer in snap_legacy["layers"]:
+        for phase in ("prefill", "decode"):
+            assert "tokens" not in layer[phase]
+            assert "norm_counts" not in layer[phase]
+            assert "norm_tokens" not in layer[phase]
+            assert "weighted_norm_sum" in layer[phase]
+
+
+def test_control_surfaces_503_oom_rollback_message(monkeypatch):
+    llama_experts.reset_session_cache()
+    backend = _fake_backend()
+    oom_msg = "Failed to allocate expert norm buffers: out of memory (rolled back to norms disabled)"
+    seen_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        if request.url.path == "/experts/control" and request.method == "POST":
+            return httpx.Response(503, json = {"error": {"message": oom_msg}})
+        return httpx.Response(500)
+
+    async def _run_direct():
+        async with httpx.AsyncClient(transport = httpx.MockTransport(handler)) as mock_client:
+            post_status, post_payload = await llama_experts._post_llama_control(
+                backend, "start", norms = True, client = mock_client
+            )
+            ctrl_status, ctrl_payload = await llama_experts.control_expert_stats(
+                backend,
+                "start",
+                norms = True,
+                public_model_id = "bartowski/OLMoE-1B-7B-0924-Instruct-GGUF:Q4_K_M",
+                client = mock_client,
+            )
+            return post_status, post_payload, ctrl_status, ctrl_payload
+
+    post_status, post_payload, ctrl_status, ctrl_payload = asyncio.run(_run_direct())
+    assert post_status == 503
+    assert post_payload == {"detail": oom_msg}
+    assert ctrl_status == 503
+    assert ctrl_payload == {"detail": oom_msg}
+    assert seen_paths == ["/experts/control", "/experts/control"]
+
+    # Also verify the FastAPI route surfaces 503 with the OOM rollback message.
+    route_client = httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    monkeypatch.setattr(llama_experts.llama_http, "nonstreaming_client", lambda: route_client)
+    monkeypatch.setattr(
+        experts_routes,
+        "_inspect_active_state",
+        lambda _routed = None: experts_routes._TargetBackendState(
+            llama_backend = backend,
+            active_model = "bartowski/OLMoE-1B-7B-0924-Instruct-GGUF:Q4_K_M",
+            hidden = False,
+            shared_blocked = False,
+            other_engine_active = False,
+        ),
+    )
+
+    app = FastAPI()
+    app.dependency_overrides[get_current_subject] = lambda: "owner"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    app.include_router(experts_routes.router, prefix = "/api/inference")
+    client = TestClient(app)
+
+    r_oom = client.post(
+        "/api/inference/experts/control", json = {"action": "start", "norms": True}
+    )
+    assert r_oom.status_code == 503
+    assert r_oom.json()["detail"] == oom_msg

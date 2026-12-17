@@ -308,6 +308,27 @@ def resolve_llama_availability(
     return None
 
 
+def _normalize_phase_bucket(bucket: dict[str, Any], *, norms_enabled: bool) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "counts": list(bucket.get("counts") or []),
+        "weight_sum": list(bucket.get("weight_sum") or []),
+    }
+    raw_tokens = bucket.get("tokens")
+    if isinstance(raw_tokens, (int, float)) and not isinstance(raw_tokens, bool):
+        out["tokens"] = int(raw_tokens)
+    # Only expose norm fields when norms collection is active; llama-server emits
+    # zero-filled norm arrays and norm_tokens when norms_enabled is false.
+    if norms_enabled:
+        if isinstance(bucket.get("weighted_norm_sum"), list):
+            out["weighted_norm_sum"] = list(bucket["weighted_norm_sum"])
+        if isinstance(bucket.get("norm_counts"), list):
+            out["norm_counts"] = list(bucket["norm_counts"])
+        raw_norm_tokens = bucket.get("norm_tokens")
+        if isinstance(raw_norm_tokens, (int, float)) and not isinstance(raw_norm_tokens, bool):
+            out["norm_tokens"] = int(raw_norm_tokens)
+    return out
+
+
 def normalize_server_snapshot(
     raw: dict[str, Any],
     *,
@@ -357,21 +378,8 @@ def normalize_server_snapshot(
             continue
         prefill = item.get("prefill") if isinstance(item.get("prefill"), dict) else {}
         decode = item.get("decode") if isinstance(item.get("decode"), dict) else {}
-        prefill_bucket: dict[str, Any] = {
-            "counts": list(prefill.get("counts") or []),
-            "weight_sum": list(prefill.get("weight_sum") or []),
-        }
-        # Only expose weighted_norm_sum when norms collection is active; llama-server emits
-        # zero-filled norm arrays when norms_enabled is false.
-        if norms_enabled and isinstance(prefill.get("weighted_norm_sum"), list):
-            prefill_bucket["weighted_norm_sum"] = list(prefill["weighted_norm_sum"])
-
-        decode_bucket: dict[str, Any] = {
-            "counts": list(decode.get("counts") or []),
-            "weight_sum": list(decode.get("weight_sum") or []),
-        }
-        if norms_enabled and isinstance(decode.get("weighted_norm_sum"), list):
-            decode_bucket["weighted_norm_sum"] = list(decode["weighted_norm_sum"])
+        prefill_bucket = _normalize_phase_bucket(prefill, norms_enabled = norms_enabled)
+        decode_bucket = _normalize_phase_bucket(decode, norms_enabled = norms_enabled)
 
         layers.append(
             {
