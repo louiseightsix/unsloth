@@ -21,6 +21,11 @@ export type ExpertMetric =
   | "weight_sum"
   | "mean_weight"
   | "reap_saliency";
+export type ExpertsViewMode = "live" | "profiles";
+
+const MAX_IMPORT_JSON_CHARS = 16 * 1024 * 1024;
+const MAX_IMPORT_LAYERS = 256;
+const MAX_IMPORT_EXPERTS = 4096;
 
 export const PHASE_LABELS: Record<ExpertPhase, string> = {
   all: "All",
@@ -82,6 +87,54 @@ export interface ExpertStatsResponse {
     decode: number;
   };
   layers: ExpertLayerStats[];
+}
+
+export interface ExpertLiveHeader {
+  status: ExpertStatsStatus;
+  reason: string | null;
+  recording: boolean;
+  norms_enabled: boolean;
+  recording_started_at: string | null;
+  recording_duration_s: number;
+  active_profile_id: string | null;
+  active_profile_name: string | null;
+  model: ExpertModelInfo | null;
+  tokens: {
+    prefill: number;
+    decode: number;
+  };
+}
+
+export interface ExpertProfileSummary {
+  id: string;
+  name: string;
+  created_at: string | null;
+  updated_at: string | null;
+  norms_enabled: boolean;
+  recording_started_at?: string | null;
+  recording_duration_s: number;
+  model: ExpertModelInfo | null;
+  tokens: {
+    prefill: number;
+    decode: number;
+  };
+  is_recording: boolean;
+  compatible_with_active_model: boolean;
+}
+
+export interface ExpertProfileDetail extends ExpertStatsResponse {
+  id: string;
+  name: string;
+  created_at: string | null;
+  updated_at: string | null;
+  is_recording: boolean;
+  compatible_with_active_model: boolean;
+}
+
+export interface ExpertProfilesBundleResponse {
+  live: ExpertLiveHeader;
+  profiles: ExpertProfileSummary[];
+  selected: ExpertProfileDetail | null;
 }
 
 export interface ExpertCell {
@@ -813,4 +866,95 @@ export function formatMetricValue(value: number, metric: ExpertMetric): string {
     return formatTokens(Math.round(value));
   }
   return value >= 100 ? value.toFixed(1) : value.toFixed(2);
+}
+
+function isFiniteNonNeg(val: unknown): val is number {
+  return typeof val === "number" && Number.isFinite(val) && val >= 0;
+}
+
+/**
+ * Strictly validates an exported JSON Profile v1.0 string on the client before sending it to the
+ * backend import/merge route, bounding file size and array dimensions.
+ */
+export function parseExpertProfileJson(rawText: string): Record<string, unknown> {
+  if (typeof rawText !== "string" || rawText.trim().length === 0) {
+    throw new Error("Profile JSON file is empty.");
+  }
+  if (rawText.length > MAX_IMPORT_JSON_CHARS) {
+    throw new Error("Profile JSON exceeds the 16 MiB size limit.");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error("Invalid JSON syntax in profile file.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Profile JSON root must be an object.");
+  }
+  const doc = parsed as Record<string, unknown>;
+  if (doc.schema_version !== "1.0") {
+    throw new Error(
+      `Unsupported profile schema_version '${String(doc.schema_version ?? "")}' (expected '1.0').`,
+    );
+  }
+  const model = doc.model;
+  if (!model || typeof model !== "object" || Array.isArray(model)) {
+    throw new Error("Profile JSON is missing 'model' metadata.");
+  }
+  const modelObj = model as Record<string, unknown>;
+  const nExperts = Number(modelObj.n_experts ?? 0);
+  if (!Number.isInteger(nExperts) || nExperts <= 1 || nExperts > MAX_IMPORT_EXPERTS) {
+    throw new Error("Profile JSON has an invalid MoE 'model.n_experts' count.");
+  }
+  const tokens = doc.tokens;
+  if (!tokens || typeof tokens !== "object" || Array.isArray(tokens)) {
+    throw new Error("Profile JSON is missing 'tokens' counts.");
+  }
+  const tokObj = tokens as Record<string, unknown>;
+  if (!isFiniteNonNeg(tokObj.prefill) || !isFiniteNonNeg(tokObj.decode)) {
+    throw new Error("Profile JSON 'tokens.prefill' and 'tokens.decode' must be non-negative numbers.");
+  }
+  const layers = doc.layers;
+  if (!Array.isArray(layers) || layers.length === 0) {
+    throw new Error("Profile JSON contains no MoE layers.");
+  }
+  if (layers.length > MAX_IMPORT_LAYERS) {
+    throw new Error(`Profile JSON exceeds ${MAX_IMPORT_LAYERS} MoE layers.`);
+  }
+  for (const entry of layers) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error("Invalid layer entry in profile JSON.");
+    }
+    const layer = entry as Record<string, unknown>;
+    if (!isFiniteNonNeg(layer.layer_idx)) {
+      throw new Error("Invalid 'layer_idx' in profile JSON.");
+    }
+    for (const phaseKey of ["prefill", "decode"] as const) {
+      const bucket = layer[phaseKey];
+      if (!bucket || typeof bucket !== "object" || Array.isArray(bucket)) {
+        throw new Error(`Layer ${String(layer.layer_idx)} is missing '${phaseKey}' data.`);
+      }
+      const b = bucket as Record<string, unknown>;
+      if (!Array.isArray(b.counts) || !Array.isArray(b.weight_sum)) {
+        throw new Error(`Layer ${String(layer.layer_idx)} '${phaseKey}' is missing counts or weight_sum.`);
+      }
+      if (b.counts.length > MAX_IMPORT_EXPERTS || b.weight_sum.length > MAX_IMPORT_EXPERTS) {
+        throw new Error(`Layer ${String(layer.layer_idx)} exceeds ${MAX_IMPORT_EXPERTS} experts.`);
+      }
+      if (!b.counts.every(isFiniteNonNeg) || !b.weight_sum.every(isFiniteNonNeg)) {
+        throw new Error(`Layer ${String(layer.layer_idx)} '${phaseKey}' contains negative or non-finite values.`);
+      }
+      if (b.weighted_norm_sum !== undefined) {
+        if (
+          !Array.isArray(b.weighted_norm_sum) ||
+          b.weighted_norm_sum.length > MAX_IMPORT_EXPERTS ||
+          !b.weighted_norm_sum.every(isFiniteNonNeg)
+        ) {
+          throw new Error(`Layer ${String(layer.layer_idx)} '${phaseKey}.weighted_norm_sum' is invalid.`);
+        }
+      }
+    }
+  }
+  return doc;
 }

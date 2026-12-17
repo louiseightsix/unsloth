@@ -5,6 +5,8 @@ import { authFetch } from "@/features/auth";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import type {
   ExpertControlAction,
+  ExpertProfileDetail,
+  ExpertProfilesBundleResponse,
   ExpertStatsResponse,
 } from "./experts-metrics";
 
@@ -52,6 +54,137 @@ export async function controlExpertStats(
   return (await response.json()) as ExpertStatsResponse;
 }
 
+export async function fetchExpertProfilesBundle(
+  selectedId?: string | null,
+): Promise<ExpertProfilesBundleResponse> {
+  const query = selectedId
+    ? `?selected_id=${encodeURIComponent(selectedId)}`
+    : "";
+  const response = await authFetch(`/api/inference/experts/profiles${query}`, {
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(await readErrorDetail(response));
+  }
+  return (await response.json()) as ExpertProfilesBundleResponse;
+}
+
+export async function fetchExpertProfileDetail(
+  profileId: string,
+): Promise<ExpertProfileDetail> {
+  const response = await authFetch(
+    `/api/inference/experts/profiles/${encodeURIComponent(profileId)}`,
+    {
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(await readErrorDetail(response));
+  }
+  return (await response.json()) as ExpertProfileDetail;
+}
+
+export async function startExpertProfile(
+  name: string | null,
+  norms: boolean,
+): Promise<ExpertProfileDetail> {
+  const response = await authFetch("/api/inference/experts/profiles/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: name?.trim() || null, norms }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(await readErrorDetail(response));
+  }
+  return (await response.json()) as ExpertProfileDetail;
+}
+
+export async function stopExpertProfile(): Promise<{
+  stopped: boolean;
+  profile: ExpertProfileDetail | null;
+}> {
+  const response = await authFetch("/api/inference/experts/profiles/stop", {
+    method: "POST",
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(await readErrorDetail(response));
+  }
+  return (await response.json()) as {
+    stopped: boolean;
+    profile: ExpertProfileDetail | null;
+  };
+}
+
+export async function resumeExpertProfile(
+  profileId: string,
+): Promise<ExpertProfileDetail> {
+  const response = await authFetch(
+    `/api/inference/experts/profiles/${encodeURIComponent(profileId)}/resume`,
+    {
+      method: "POST",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(await readErrorDetail(response));
+  }
+  return (await response.json()) as ExpertProfileDetail;
+}
+
+export async function renameExpertProfile(
+  profileId: string,
+  name: string,
+): Promise<ExpertProfileDetail> {
+  const response = await authFetch(
+    `/api/inference/experts/profiles/${encodeURIComponent(profileId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(await readErrorDetail(response));
+  }
+  return (await response.json()) as ExpertProfileDetail;
+}
+
+export async function deleteExpertProfile(profileId: string): Promise<void> {
+  const response = await authFetch(
+    `/api/inference/experts/profiles/${encodeURIComponent(profileId)}`,
+    {
+      method: "DELETE",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(await readErrorDetail(response));
+  }
+}
+
+export async function importExpertProfile(
+  profile: Record<string, unknown>,
+  options?: { name?: string | null; mergeIntoId?: string | null },
+): Promise<ExpertProfileDetail> {
+  const response = await authFetch("/api/inference/experts/profiles/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      profile,
+      name: options?.name?.trim() || null,
+      merge_into_id: options?.mergeIntoId ?? null,
+    }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(await readErrorDetail(response));
+  }
+  return (await response.json()) as ExpertProfileDetail;
+}
+
 function filenameFromDisposition(header: string | null): string {
   if (header) {
     const match = /filename="([^"]+)"/i.exec(header);
@@ -63,8 +196,13 @@ function filenameFromDisposition(header: string | null): string {
 }
 
 /** Downloads a JSON Profile v1.0 via native-files (Tauri save dialog or browser download). Returns null if cancelled. */
-export async function downloadExpertProfile(): Promise<string | null> {
-  const response = await authFetch("/api/inference/experts/export", {
+export async function downloadExpertProfile(
+  profileId?: string,
+): Promise<string | null> {
+  const endpoint = profileId
+    ? `/api/inference/experts/profiles/${encodeURIComponent(profileId)}/export`
+    : "/api/inference/experts/export";
+  const response = await authFetch(endpoint, {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) {
